@@ -1,78 +1,67 @@
-# Mac AI Agent — v0.1
+# Mac AI Agent
 
-A local-first macOS AI agent with:
-- natural-language commands
-- app launching
-- file operations
-- shell commands
-- browser opening
-- screenshots
-- explicit approval for risky actions
-- persistent conversation memory
-- tool loop architecture
+A learning project: an AI agent that controls a Mac through tools. You type or say a request, a language model picks the tools, and the agent runs them step by step.
 
-## Requirements
-- macOS 13+
-- Python 3.11+
-- An AI provider API key (or adapt `agent.py` to a local model)
-- Accessibility permission for Terminal/your Python app if you later add mouse/keyboard automation.
+It runs on your Mac, but it sends your requests, tool results and screenshots to the OpenAI API.
 
-## Setup
+## What it can do
+
+- Open and quit apps, and open web pages
+- List, read, write, move, copy and delete files
+- Run shell commands
+- Take a screenshot and look at it
+- Click, type and press keyboard shortcuts
+- Listen to a spoken request and answer out loud
+
+## How it stays safe
+
+- It asks before it quits an app, overwrites, moves, copies or deletes a file, clicks, or types.
+- Only simple read-only commands, such as `ls` and `date`, run without asking. Every other shell command needs you to type `APPROVE`.
+- It stops after 16 steps for one request.
+
+It can read any file your account can read without asking, so don't point it at private files.
+
+## Run it
+
+You need macOS, Python 3.11 or newer, and an OpenAI API key.
+
 ```bash
-cd mac_ai_agent
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env
 ```
 
-Put your API key in `.env`, then:
+Put your key in `.env`, then start it:
+
 ```bash
 python3 app.py
 ```
 
-## Safety
-The agent does NOT silently perform destructive shell commands. Risky operations require a visible confirmation.
-For maximum control, keep the allowlist in `tools.py` narrow and expand it deliberately.
+For voice, run `python3 voice_app.py`. It records for 8 seconds each time you press Enter.
 
-## Next upgrades
-1. Native Swift menu-bar UI.
-2. AppleScript/JXA app control.
-3. Browser automation with Playwright.
-4. Voice input/output.
-5. Local model fallback.
-6. Scheduled/background jobs.
-7. Screen/GUI computer-use loop with approval gates.
+macOS will ask for Microphone, Screen Recording and Accessibility permission when a tool needs it.
 
+## Tests
 
-## Voice Mode
-
-Run:
 ```bash
-chmod +x run_voice.command
-./run_voice.command
+pip install pytest
+python3 -m pytest
 ```
 
-Or:
-```bash
-source .venv/bin/activate
-python3 voice_app.py
-```
+The 32 tests use a fake model and fake Mac commands, so they need no API key. They do not cover the voice mode or the real macOS actions.
 
-The agent records up to 8 seconds, transcribes the speech, runs the same
-Mac tools/agent loop, then speaks the answer using macOS `say`.
+## Limits
 
-### macOS permissions
-The first time, macOS may ask for Microphone permission. Allow Terminal
-(or the application you use to launch the agent).
+- Left click only
+- Early version, built with AI-assisted coding
 
-For mouse/keyboard/screen automation later, grant Accessibility and Screen
-Recording permissions to the application that runs the agent.
+## Files
 
-### Important
-The current voice mode is push-to-listen (press Enter), intentionally.
-A later always-listening wake-word mode can be added without changing the
-agent/tool architecture.
-
-## Known issue
-`tools.py` line 161 (right click) has a syntax error on Python versions before 3.12 and needs fixing before the first run.
+| File | What it does |
+|---|---|
+| `agent.py` | Talks to the model and runs the tool loop |
+| `tools.py` | The tools and the approval rules |
+| `app.py` | Text mode |
+| `voice_app.py`, `voice.py` | Voice mode |
+| `tests/` | Tests |

@@ -1,6 +1,5 @@
 import base64
 import json
-import os
 from pathlib import Path
 from openai import OpenAI
 from tools import TOOLS, execute_tool, SCREENSHOT_PATH
@@ -32,14 +31,21 @@ class Agent:
 
     def _load_memory(self):
         try:
-            for item in json.loads(MEMORY_FILE.read_text(encoding='utf-8'))[-30:]:
-                self.messages.append(item)
-        except Exception:
-            pass
+            items = json.loads(MEMORY_FILE.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return
+        self.messages += self._plain(items)[-30:]
+
+    @staticmethod
+    def _plain(messages):
+        # Keep only the conversation. A saved tool call without its result makes the API refuse
+        # every later request, and screenshots should not be written to disk.
+        return [{'role': m['role'], 'content': m['content']} for m in messages
+                if m.get('role') in ('user', 'assistant') and not m.get('tool_calls')
+                and isinstance(m.get('content'), str) and m['content']]
 
     def _save_memory(self):
-        keep = [m for m in self.messages if m.get('role') in ('user','assistant')]
-        MEMORY_FILE.write_text(json.dumps(keep[-50:], ensure_ascii=False, indent=2), encoding='utf-8')
+        MEMORY_FILE.write_text(json.dumps(self._plain(self.messages)[-50:], ensure_ascii=False, indent=2), encoding='utf-8')
 
     def _vision_message(self, text, image_path):
         data = base64.b64encode(Path(image_path).read_bytes()).decode('ascii')
@@ -49,6 +55,15 @@ class Agent:
         ]}
 
     def run(self, text):
+        start = len(self.messages)
+        try:
+            return self._run(text)
+        except BaseException:
+            # Drop the unfinished turn, so one error does not break the next request.
+            del self.messages[start:]
+            raise
+
+    def _run(self, text):
         self.messages.append({'role':'user','content':text})
         for _ in range(16):
             response = self.client.chat.completions.create(
@@ -66,11 +81,17 @@ class Agent:
                 self._save_memory()
                 return msg.content or 'Done.'
 
+            saw_screen = False
             for tc in msg.tool_calls:
-                args = json.loads(tc.function.arguments or '{}')
-                result = execute_tool(tc.function.name, args)
+                try:
+                    args = json.loads(tc.function.arguments or '{}')
+                    result = execute_tool(tc.function.name, args)
+                except ValueError as e:
+                    result = {'ok': False, 'error': f'Invalid tool arguments: {e}'}
                 self.messages.append({'role':'tool','tool_call_id':tc.id,'content':json.dumps(result, ensure_ascii=False)})
-                # Feed screenshots back as actual visual input on the next model turn.
-                if result.get('vision_image') and SCREENSHOT_PATH.exists():
-                    self.messages.append(self._vision_message('Inspect this screenshot carefully. Use it to decide the next safe UI action.', SCREENSHOT_PATH))
+                saw_screen = saw_screen or bool(result.get('vision_image'))
+            # Feed the screenshot back as visual input. It must come after every tool result.
+            if saw_screen and SCREENSHOT_PATH.exists():
+                self.messages.append(self._vision_message('Inspect this screenshot carefully. Use it to decide the next safe UI action.', SCREENSHOT_PATH))
+        self._save_memory()
         return 'I stopped after reaching the tool-step safety limit.'

@@ -1,4 +1,3 @@
-import base64
 import json
 import os
 import shlex
@@ -10,11 +9,19 @@ from pathlib import Path
 HOME = Path.home()
 SCREENSHOT_PATH = Path('/tmp/mac_ai_agent_screen.png')
 
-# Commands that always require explicit approval.
-RISKY_PATTERNS = (
-    'rm ', 'sudo ', 'shutdown', 'reboot', 'diskutil erase', 'diskutil partition',
-    'mkfs', 'dd ', 'chmod -R', 'chown -R', 'killall', 'pkill', 'launchctl unload'
-)
+# Read-only commands that may run without asking. Everything else needs approval.
+SAFE_COMMANDS = {'ls', 'pwd', 'date', 'whoami', 'uname', 'uptime', 'df', 'du', 'sw_vers', 'which'}
+# Any of these can chain or redirect commands, so they always need approval.
+SHELL_SYMBOLS = set(';&|<>`$(){}\n\\')
+
+KEY_CODES = {
+    'ENTER': 36, 'RETURN': 36, 'TAB': 48, 'SPACE': 49, 'DELETE': 51, 'BACKSPACE': 51,
+    'ESC': 53, 'ESCAPE': 53, 'LEFT': 123, 'RIGHT': 124, 'DOWN': 125, 'UP': 126,
+}
+MODIFIERS = {
+    'CMD': 'command down', 'COMMAND': 'command down', 'CTRL': 'control down', 'CONTROL': 'control down',
+    'ALT': 'option down', 'OPT': 'option down', 'OPTION': 'option down', 'SHIFT': 'shift down',
+}
 
 
 def _approval(action: str) -> bool:
@@ -33,6 +40,8 @@ def open_app(app_name):
 
 
 def close_app(app_name):
+    if not _approval(f'Quit application: {app_name}'):
+        return {'ok': False, 'cancelled': True}
     script = f'tell application {json.dumps(app_name)} to quit'
     return _osascript(script)
 
@@ -85,9 +94,9 @@ def move_path(source, destination):
 
 def copy_path(source, destination):
     s, d = Path(source).expanduser().resolve(), Path(destination).expanduser().resolve()
-    d.parent.mkdir(parents=True, exist_ok=True)
     if not _approval(f'Copy:\n{s}\n→\n{d}'):
         return {'ok': False, 'cancelled': True}
+    d.parent.mkdir(parents=True, exist_ok=True)
     if s.is_dir(): shutil.copytree(s, d, dirs_exist_ok=True)
     else: shutil.copy2(s, d)
     return {'ok': True, 'source': str(s), 'destination': str(d)}
@@ -104,19 +113,36 @@ def delete_path(path):
 
 def find_files(query, root='~', limit=100):
     r = Path(root).expanduser().resolve()
-    # Use macOS Spotlight when available; fall back to pathlib scan.
-    p = subprocess.run(['mdfind', '-onlyin', str(r), query], capture_output=True, text=True)
-    if p.returncode == 0:
-        paths = [x for x in p.stdout.splitlines() if x][:limit]
-        return {'ok': True, 'paths': paths, 'count': len(paths), 'method': 'mdfind'}
-    return {'ok': False, 'error': p.stderr.strip()}
+    # Use macOS Spotlight when available; fall back to a search by file name.
+    if shutil.which('mdfind'):
+        p = subprocess.run(['mdfind', '-onlyin', str(r), query], capture_output=True, text=True)
+        if p.returncode == 0:
+            paths = [x for x in p.stdout.splitlines() if x][:limit]
+            return {'ok': True, 'paths': paths, 'count': len(paths), 'method': 'mdfind'}
+    paths = []
+    for folder, dirs, files in os.walk(r):
+        for name in dirs + files:
+            if query.lower() in name.lower():
+                paths.append(os.path.join(folder, name))
+                if len(paths) >= limit:
+                    return {'ok': True, 'paths': paths, 'count': len(paths), 'method': 'scan'}
+    return {'ok': True, 'paths': paths, 'count': len(paths), 'method': 'scan'}
+
+
+def _needs_approval(command):
+    if SHELL_SYMBOLS & set(command):
+        return True
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return True
+    return not words or words[0] not in SAFE_COMMANDS
 
 
 def run_shell(command, timeout=90):
     command = command.strip()
-    if any(command.startswith(x) or f' {x}' in command for x in RISKY_PATTERNS):
-        if not _approval(f'Run shell command:\n{command}'):
-            return {'ok': False, 'cancelled': True}
+    if _needs_approval(command) and not _approval(f'Run shell command:\n{command}'):
+        return {'ok': False, 'cancelled': True}
     try:
         p = subprocess.run(command, shell=True, cwd=str(HOME), capture_output=True, text=True, timeout=timeout)
         return {'ok': p.returncode == 0, 'returncode': p.returncode, 'stdout': p.stdout[-20000:], 'stderr': p.stderr[-20000:]}
@@ -155,13 +181,12 @@ def clipboard_set(text):
 
 
 def computer_click(x, y, button='left'):
-    if not _approval(f'Click {button} at screen coordinates ({x}, {y})'):
+    if button != 'left':
+        # AppleScript's "click at" has no right button, so say so instead of clicking the wrong one.
+        return {'ok': False, 'error': 'Only left click is supported'}
+    if not _approval(f'Click at screen coordinates ({x}, {y})'):
         return {'ok': False, 'cancelled': True}
-    if button == 'right':
-        script = f'tell application "System Events" to click at {{{int(x)}, {int(y)}} with {"right"}'
-    else:
-        script = f'tell application "System Events" to click at {{{int(x)}, {int(y)}}}'
-    return _osascript(script)
+    return _osascript(f'tell application "System Events" to click at {{{int(x)}, {int(y)}}}')
 
 
 def computer_type(text):
@@ -172,24 +197,32 @@ def computer_type(text):
     return _osascript(f'tell application "System Events" to keystroke "{escaped}"')
 
 
+def _key_action(key):
+    code = KEY_CODES.get(key.upper())
+    if code is not None:
+        return f'key code {code}'
+    # A capital letter would add Shift, so single letters are sent in lower case.
+    return f'keystroke {json.dumps(key.lower() if len(key) == 1 else key, ensure_ascii=False)}'
+
+
 def computer_hotkey(keys):
-    if not _approval(f'Press keyboard shortcut: {" + ".join(keys)}'):
-        return {'ok': False, 'cancelled': True}
-    mapping = {'CMD': 'command down', 'CTRL': 'control down', 'ALT': 'option down', 'OPT': 'option down', 'SHIFT': 'shift down'}
     if len(keys) < 2:
         return {'ok': False, 'error': 'Need a modifier and key'}
-    key = keys[-1]
-    mods = [mapping.get(k.upper()) for k in keys[:-1] if mapping.get(k.upper())]
-    script = f'tell application "System Events" to keystroke {json.dumps(key)} using {{{", ".join(mods)}}}'
-    return _osascript(script)
+    unknown = [k for k in keys[:-1] if k.upper() not in MODIFIERS]
+    if unknown:
+        return {'ok': False, 'error': f'Unknown modifier: {", ".join(unknown)}'}
+    if not _approval(f'Press keyboard shortcut: {" + ".join(keys)}'):
+        return {'ok': False, 'cancelled': True}
+    mods = ', '.join(MODIFIERS[k.upper()] for k in keys[:-1])
+    return _osascript(f'tell application "System Events" to {_key_action(keys[-1])} using {{{mods}}}')
 
 
 def computer_press(key):
+    if len(key) != 1 and key.upper() not in KEY_CODES:
+        return {'ok': False, 'error': f'Unknown key: {key}'}
     if not _approval(f'Press key: {key}'):
         return {'ok': False, 'cancelled': True}
-    special = {'ENTER': 'return', 'ESC': 'escape', 'TAB': 'tab', 'SPACE': 'space', 'DELETE': 'delete'}
-    k = special.get(key.upper(), key)
-    return _osascript(f'tell application "System Events" to key code {k}' if k.isdigit() else f'tell application "System Events" to keystroke {json.dumps(k)}')
+    return _osascript(f'tell application "System Events" to {_key_action(key)}')
 
 
 FUNCTIONS = {
@@ -220,12 +253,12 @@ TOOLS = [
     schema('copy_path', 'Copy a file or directory; requires approval.', {'source': {'type':'string'}, 'destination': {'type':'string'}}, ['source','destination']),
     schema('delete_path', 'Permanently delete a file or directory; requires approval.', {'path': {'type':'string'}}, ['path']),
     schema('find_files', 'Search for files using macOS Spotlight.', {'query': {'type':'string'}, 'root': {'type':'string'}, 'limit': {'type':'integer'}}, ['query']),
-    schema('run_shell', 'Run a shell command. Potentially dangerous commands require approval.', {'command': {'type':'string'}, 'timeout': {'type':'integer'}}, ['command']),
+    schema('run_shell', 'Run a shell command. Everything except simple read-only commands requires approval.', {'command': {'type':'string'}, 'timeout': {'type':'integer'}}, ['command']),
     schema('system_info', 'Get macOS version, CPU and memory information.', {}, []),
     schema('screenshot', 'Capture the current Mac screen. The agent can inspect it visually.', {}, []),
     schema('clipboard_get', 'Read clipboard text.', {}, []),
     schema('clipboard_set', 'Set clipboard text.', {'text': {'type':'string'}}, ['text']),
-    schema('computer_click', 'Click a screen coordinate. Requires approval.', {'x': {'type':'integer'}, 'y': {'type':'integer'}, 'button': {'type':'string'}}, ['x','y']),
+    schema('computer_click', 'Left-click a screen coordinate. Requires approval.', {'x': {'type':'integer'}, 'y': {'type':'integer'}}, ['x','y']),
     schema('computer_type', 'Type text into the focused application. Requires approval.', {'text': {'type':'string'}}, ['text']),
     schema('computer_hotkey', 'Press a keyboard shortcut. Requires approval.', {'keys': {'type':'array','items':{'type':'string'}}}, ['keys']),
     schema('computer_press', 'Press one keyboard key. Requires approval.', {'key': {'type':'string'}}, ['key']),
