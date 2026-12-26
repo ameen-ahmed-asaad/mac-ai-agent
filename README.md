@@ -58,7 +58,7 @@ They do not cover real clicks and typing, the microphone, or replies from the Op
 ## Limits
 
 - Left click only
-- Early version, built with AI-assisted coding
+- Early version
 
 ## Files
 
