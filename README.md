@@ -1,5 +1,7 @@
 # Mac AI Agent
 
+[![Tests](https://github.com/ameen-ahmed-asaad/mac-ai-agent/actions/workflows/test.yml/badge.svg)](https://github.com/ameen-ahmed-asaad/mac-ai-agent/actions/workflows/test.yml)
+
 A learning project: an AI agent that controls a Mac through tools. You type or say a request, a language model picks the tools, and the agent runs them step by step.
 
 It runs on your Mac, but it sends your requests, tool results and screenshots to the OpenAI API.
@@ -49,7 +51,9 @@ pip install pytest
 python3 -m pytest
 ```
 
-The 32 tests use a fake model and fake Mac commands, so they need no API key. They do not cover the voice mode or the real macOS actions.
+The tests need no API key, because they use a fake model. GitHub Actions runs them on Linux and on a real Mac, where they also open and close an app, take a screenshot, use the clipboard and check every AppleScript command.
+
+They do not cover real clicks and typing, the microphone, or replies from the OpenAI API.
 
 ## Limits
 
